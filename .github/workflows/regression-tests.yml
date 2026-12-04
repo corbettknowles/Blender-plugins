@@ -1,0 +1,95 @@
+
+name: Functional Regression Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression-tests:
+    name: Python Regression Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout SHA-256 repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git --version
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git -c "http.extraHeader=AUTHORIZATION: basic $AUTH" fetch --depth=1 origin "$COMMIT_SHA"
+          git checkout --detach FETCH_HEAD
+          git rev-parse --show-object-format
+          git rev-parse HEAD
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install regression testing tools
+        run: python -m pip install pytest pytest-cov
+
+      - name: Verify testing environment
+        run: python -m pytest --version
+
+      - name: Discover regression tests
+        id: discover
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import os
+
+          tests = [
+              path for path in Path(".").rglob("*.py")
+              if ".git" not in path.parts
+              and not path.is_symlink()
+              and (
+                  path.name.startswith("test_")
+                  or path.name.endswith("_test.py")
+              )
+          ]
+
+          for test in sorted(tests):
+              print(f"Discovered: {test}")
+
+          print(f"Regression test files: {len(tests)}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"count={len(tests)}\n")
+          PY
+
+      - name: Execute regression tests
+        if: steps.discover.outputs.count != '0'
+        run: python -m pytest . -v --tb=short --strict-markers --junitxml="$RUNNER_TEMP/regression-results.xml"
+
+      - name: Report absence of regression tests
+        if: steps.discover.outputs.count == '0'
+        run: echo "::notice::No standalone regression tests found. Test execution skipped."
+
+      - name: Upload regression test results
+        if: always() && steps.discover.outputs.count != '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-test-results
+          path: ${{ runner.temp }}/regression-results.xml
+          retention-days: 14
+          if-no-files-found: warn
+
