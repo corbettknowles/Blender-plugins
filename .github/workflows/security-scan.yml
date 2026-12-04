@@ -1,0 +1,124 @@
+
+name: Security Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bandit-analysis:
+    name: Bandit Security Analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout SHA-256 repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git --version
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git -c "http.extraHeader=AUTHORIZATION: basic $AUTH" fetch --depth=1 origin "$COMMIT_SHA"
+          git checkout --detach FETCH_HEAD
+          git rev-parse --show-object-format
+          git rev-parse HEAD
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install Bandit
+        run: python -m pip install bandit
+
+      - name: Verify Bandit installation
+        run: bandit --version
+
+      - name: Collect Python source files
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import shutil
+          import os
+
+          root = Path(".")
+          target = Path(os.environ["RUNNER_TEMP"]) / "bandit-source"
+          target.mkdir(parents=True, exist_ok=True)
+
+          count = 0
+
+          for path in sorted(root.rglob("*.py")):
+              if ".git" in path.parts or path.is_symlink():
+                  continue
+
+              destination = target / "repository" / path
+              destination.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(path, destination)
+
+              print(f"Collected: {path}")
+              count += 1
+
+          for index, archive in enumerate(sorted(root.rglob("*.zip"))):
+              if ".git" in archive.parts or archive.is_symlink():
+                  continue
+
+              print(f"Inspecting archive: {archive}")
+
+              with ZipFile(archive) as package:
+                  for number, member in enumerate(package.infolist()):
+                      if member.is_dir():
+                          continue
+
+                      if not member.filename.endswith(".py"):
+                          continue
+
+                      destination = target / "archives" / str(index) / str(number)
+                      destination.mkdir(parents=True, exist_ok=True)
+
+                      output = destination / Path(member.filename).name
+                      output.write_bytes(package.read(member))
+
+                      print(f"Collected: {archive}:{member.filename}")
+                      count += 1
+
+          print(f"Total Python files collected: {count}")
+
+          if count == 0:
+              raise SystemExit("ERROR: No Python source files found.")
+          PY
+
+      - name: Generate comprehensive security report
+        run: bandit -r "$RUNNER_TEMP/bandit-source" --exit-zero -f json -o "$RUNNER_TEMP/bandit-report.json"
+
+      - name: Display security findings
+        run: bandit -r "$RUNNER_TEMP/bandit-source" --exit-zero -f screen
+
+      - name: Enforce high-severity security checks
+        run: bandit -r "$RUNNER_TEMP/bandit-source" --severity-level high --confidence-level medium
+
+      - name: Upload security report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bandit-security-report
+          path: ${{ runner.temp }}/bandit-report.json
+          retention-days: 14
+          if-no-files-found: warn
+
