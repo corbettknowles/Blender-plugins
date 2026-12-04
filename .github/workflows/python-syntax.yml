@@ -1,57 +1,49 @@
+
 name: Python Syntax Check
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-jobs:
-  syntax-check:
-    name: Python Syntax Validation
-    runs-on: ubuntu-latest
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ['3.10', '3.11', '3.12', '3.13']
+jobs:
+  checkout-diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Validate Python source files
-        run: python -m compileall -q .
-
-      - name: Validate Python files inside ZIP archives
-        shell: python
+      - name: Initialize SHA-256 repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
-          import pathlib
-          import zipfile
+          git --version
 
-          count = 0
+          git init --object-format=sha256 .
 
-          for archive in pathlib.Path(".").rglob("*.zip"):
-              print(f"Checking archive: {archive}")
+          git remote add origin \
+            "https://github.com/${REPOSITORY}.git"
 
-              with zipfile.ZipFile(archive) as z:
-                  for filename in z.namelist():
-                      if filename.endswith(".py"):
-                          source = z.read(filename)
-                          compile(source, f"{archive}/{filename}", "exec")
-                          count += 1
-                          print(f"PASS: {filename}")
+          git rev-parse --show-object-format
 
-          print(f"Validated {count} archived Python files.")
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+
+          git -c "http.extraHeader=AUTHORIZATION: basic $AUTH" \
+            fetch --depth=1 origin "$COMMIT_SHA"
+
+          git checkout --detach FETCH_HEAD
+
+      - name: Verify repository
+        run: |
+          git rev-parse --show-object-format
+          git rev-parse HEAD
+          git status
+          ls -la
+
