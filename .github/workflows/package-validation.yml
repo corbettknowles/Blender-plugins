@@ -1,0 +1,248 @@
+
+name: Blender Package Validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package-validation:
+    name: Validate Blender Add-on Packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout SHA-256 repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git --version
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git -c "http.extraHeader=AUTHORIZATION: basic $AUTH" fetch --depth=1 origin "$COMMIT_SHA"
+          git checkout --detach FETCH_HEAD
+          git rev-parse --show-object-format
+          git rev-parse HEAD
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Validate Blender ZIP packages
+        run: |
+          python - <<'PY'
+          from pathlib import Path, PurePosixPath
+          from zipfile import ZipFile
+          import stat
+          import tomllib
+          import json
+          import os
+          import re
+
+          root = Path(".")
+          reports = []
+          failures = []
+
+          archives = [
+              path for path in sorted(root.rglob("*.zip"))
+              if ".git" not in path.parts and not path.is_symlink()
+          ]
+
+          for archive in archives:
+              print(f"\nValidating: {archive}")
+
+              errors = []
+              warnings = []
+              python_count = 0
+
+              try:
+                  with ZipFile(archive) as package:
+                      members = package.infolist()
+                      names = set()
+                      normalized_names = set()
+
+                      total_size = sum(
+                          member.file_size for member in members
+                      )
+
+                      if total_size > 1024 ** 3:
+                          raise ValueError(
+                              "Uncompressed archive exceeds 1 GiB"
+                          )
+
+                      corrupted = package.testzip()
+
+                      if corrupted:
+                          errors.append(
+                              f"Corrupted archive member: {corrupted}"
+                          )
+
+                      for member in members:
+                          name = member.filename
+                          path = PurePosixPath(name)
+                          normalized = str(path).casefold()
+
+                          if (
+                              path.is_absolute()
+                              or ".." in path.parts
+                              or "\\" in name
+                              or re.match(r"^[A-Za-z]:", name)
+                          ):
+                              errors.append(f"Unsafe archive path: {name}")
+                              continue
+
+                          mode = member.external_attr >> 16
+
+                          if stat.S_ISLNK(mode):
+                              errors.append(f"Symbolic link: {name}")
+
+                          if normalized in normalized_names:
+                              errors.append(
+                                  f"Duplicate or conflicting path: {name}"
+                              )
+
+                          normalized_names.add(normalized)
+
+                          if member.is_dir():
+                              continue
+
+                          names.add(str(path))
+
+                          if name.endswith(".py"):
+                              python_count += 1
+
+                              try:
+                                  compile(
+                                      package.read(member),
+                                      name,
+                                      "exec"
+                                  )
+                              except Exception as exc:
+                                  errors.append(f"{name}: {exc}")
+
+                      manifests = [
+                          name for name in names
+                          if PurePosixPath(name).name
+                          == "blender_manifest.toml"
+                      ]
+
+                      initializers = [
+                          name for name in names
+                          if name == "__init__.py"
+                          or (
+                              len(PurePosixPath(name).parts) == 2
+                              and PurePosixPath(name).name == "__init__.py"
+                          )
+                      ]
+
+                      if not initializers:
+                          errors.append(
+                              "Missing top-level add-on __init__.py"
+                          )
+
+                      if python_count == 0:
+                          errors.append("No Python source files found")
+
+                      if manifests:
+                          for manifest in manifests:
+                              try:
+                                  metadata = tomllib.loads(
+                                      package.read(manifest).decode("utf-8")
+                                  )
+
+                                  required = (
+                                      "schema_version",
+                                      "id",
+                                      "version",
+                                      "name",
+                                      "tagline",
+                                      "maintainer",
+                                      "type",
+                                      "blender_version_min",
+                                      "license"
+                                  )
+
+                                  for field in required:
+                                      if field not in metadata:
+                                          errors.append(
+                                              f"{manifest}: Missing {field}"
+                                          )
+
+                                  print(f"Extension manifest: {manifest}")
+
+                              except Exception as exc:
+                                  errors.append(
+                                      f"Invalid manifest {manifest}: {exc}"
+                                  )
+                      else:
+                          warnings.append(
+                              "No Blender extension manifest; legacy add-on format"
+                          )
+
+              except Exception as exc:
+                  errors.append(str(exc))
+
+              for warning in warnings:
+                  print(f"WARNING: {warning}")
+
+              for error in errors:
+                  print(f"FAIL: {error}")
+                  failures.append(f"{archive}: {error}")
+
+              status = "failed" if errors else "passed"
+
+              reports.append({
+                  "archive": str(archive),
+                  "status": status,
+                  "python_files": python_count,
+                  "warnings": warnings,
+                  "errors": errors
+              })
+
+              print(f"Package status: {status.upper()}")
+
+          report_path = (
+              Path(os.environ["RUNNER_TEMP"])
+              / "package-validation-report.json"
+          )
+
+          report_path.write_text(
+              json.dumps(reports, indent=2),
+              encoding="utf-8"
+          )
+
+          print(f"\nPackages inspected: {len(archives)}")
+          print(f"Validation errors: {len(failures)}")
+
+          if not archives:
+              print("::notice::No ZIP packages found. Validation skipped.")
+
+          if failures:
+              raise SystemExit(1)
+          PY
+
+      - name: Upload package validation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-package-validation-report
+          path: ${{ runner.temp }}/package-validation-report.json
+          retention-days: 14
+          if-no-files-found: warn
+
