@@ -15,3 +15,17 @@ Include the plugin name and version, Blender version, OS, Python and OCP version
 - Do not bundle third-party dependencies or assets without reviewing their licenses.
 
 The project license must be established before contributions are accepted under specific licensing terms. See [TESTING.md](TESTING.md) for the current test matrix.
+
+## Continuous Integration Resource Management
+
+Contributors are expected to perform reasonable local testing, syntax validation, security review, and regression testing before submitting a pull request.
+
+GitHub Actions must not be treated as a substitute for local development and debugging.
+
+Each pull request must contain one consolidated commit representing a complete, logically cohesive modification.
+
+Repeated submissions of incomplete or insufficiently tested code that unnecessarily consume continuous integration resources may result in the pull request being closed at the maintainer's discretion.
+
+Reasonable corrections resulting from legitimate testing failures or maintainer feedback are permitted. However, contributors are expected to resolve identified issues locally before resubmitting changes for automated validation.
+
+The project maintainer reserves the right to restrict automated workflow execution to protect repository resources and control operational costs.
