@@ -1,0 +1,52 @@
+
+name: Pull Request Policy
+
+on:
+  pull_request:
+    branches: [main]
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+      - edited
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  commit-policy:
+    name: Single Commit Enforcement
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Validate pull request commit count
+        env:
+          COMMIT_COUNT: ${{ github.event.pull_request.commits }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          echo "Pull request: #$PR_NUMBER"
+          echo "Commit count: $COMMIT_COUNT"
+
+          if [ "$COMMIT_COUNT" -ne 1 ]; then
+            echo "::error::Pull requests must contain exactly one consolidated commit."
+            echo "Please squash your commits before requesting review."
+            exit 1
+          fi
+
+          echo "PASS: Pull request contains exactly one commit."
+
+      - name: Publish policy summary
+        if: always()
+        run: |
+          echo "## Pull Request Policy" >> "$GITHUB_STEP_SUMMARY"
+          echo "Required commit count: 1" >> "$GITHUB_STEP_SUMMARY"
+          echo "Actual commit count: ${{ github.event.pull_request.commits }}" >> "$GITHUB_STEP_SUMMARY"
+
