@@ -1,0 +1,57 @@
+name: Python Syntax Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  syntax-check:
+    name: Python Syntax Validation
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.11', '3.12', '3.13']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Validate Python source files
+        run: python -m compileall -q .
+
+      - name: Validate Python files inside ZIP archives
+        shell: python
+        run: |
+          import pathlib
+          import zipfile
+
+          count = 0
+
+          for archive in pathlib.Path(".").rglob("*.zip"):
+              print(f"Checking archive: {archive}")
+
+              with zipfile.ZipFile(archive) as z:
+                  for filename in z.namelist():
+                      if filename.endswith(".py"):
+                          source = z.read(filename)
+                          compile(source, f"{archive}/{filename}", "exec")
+                          count += 1
+                          print(f"PASS: {filename}")
+
+          print(f"Validated {count} archived Python files.")
