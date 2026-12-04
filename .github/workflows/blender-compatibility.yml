@@ -1,0 +1,266 @@
+
+name: Blender Runtime Compatibility
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  blender-runtime:
+    name: Blender ${{ matrix.blender-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - blender-version: "4.0.2"
+            release-directory: "Blender4.0"
+          - blender-version: "4.2.0"
+            release-directory: "Blender4.2"
+          - blender-version: "4.5.0"
+            release-directory: "Blender4.5"
+
+    steps:
+      - name: Checkout SHA-256 repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git --version
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git -c "http.extraHeader=AUTHORIZATION: basic $AUTH" fetch --depth=1 origin "$COMMIT_SHA"
+          git checkout --detach FETCH_HEAD
+          git rev-parse --show-object-format
+          git rev-parse HEAD
+
+      - name: Install Blender runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libegl1 libx11-6 libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6
+
+      - name: Download Blender
+        env:
+          BLENDER_VERSION: ${{ matrix.blender-version }}
+          RELEASE_DIRECTORY: ${{ matrix.release-directory }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/blender-runtime"
+          cd "$RUNNER_TEMP/blender-runtime"
+
+          ARCHIVE="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          BASE_URL="https://download.blender.org/release/${RELEASE_DIRECTORY}"
+
+          curl --fail --silent --show-error --location --retry 3 "$BASE_URL/$ARCHIVE" -o "$ARCHIVE"
+
+          tar -xJf "$ARCHIVE"
+
+          BLENDER_DIR="$RUNNER_TEMP/blender-runtime/blender-${BLENDER_VERSION}-linux-x64"
+
+          echo "$BLENDER_DIR" >> "$GITHUB_PATH"
+
+      - name: Verify Blender installation
+        run: blender --version
+
+      - name: Create runtime test script
+        run: |
+          cat > "$RUNNER_TEMP/blender-runtime-test.py" <<'PY'
+          import bpy
+          import sys
+          import json
+          import os
+          import importlib
+          import traceback
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          root = Path(os.environ["GITHUB_WORKSPACE"])
+          temp = Path(os.environ["RUNNER_TEMP"])
+
+          archives = [
+              path for path in sorted(root.rglob("*.zip"))
+              if ".git" not in path.parts
+              and not path.is_symlink()
+          ]
+
+          results = []
+          failures = []
+
+          print(f"Blender version: {bpy.app.version_string}")
+          print(f"Python version: {sys.version}")
+          print(f"Packages discovered: {len(archives)}")
+
+          for index, archive in enumerate(archives):
+              print(f"\nTesting package: {archive.name}")
+
+              result = {
+                  "package": str(archive.relative_to(root)),
+                  "blender_version": bpy.app.version_string,
+                  "status": "pending"
+              }
+
+              module = None
+              registered = False
+              module_name = None
+              package_root = None
+
+              try:
+                  with ZipFile(archive) as package:
+                      members = [
+                          item for item in package.infolist()
+                          if not item.is_dir()
+                      ]
+
+                      total_size = sum(
+                          item.file_size for item in members
+                      )
+
+                      if total_size > 1024 ** 3:
+                          raise RuntimeError("Package exceeds extraction limit")
+
+                      initializers = [
+                          item.filename for item in members
+                          if item.filename == "__init__.py"
+                          or (
+                              item.filename.count("/") == 1
+                              and item.filename.endswith("/__init__.py")
+                          )
+                      ]
+
+                      if len(initializers) != 1:
+                          raise RuntimeError(
+                              "Expected exactly one addon initializer"
+                          )
+
+                      initializer = initializers[0]
+
+                      destination = temp / "runtime-packages" / str(index)
+                      destination.mkdir(parents=True, exist_ok=True)
+
+                      if initializer == "__init__.py":
+                          module_name = f"ci_addon_{index}"
+                          package_root = destination
+                          extract_root = destination / module_name
+                      else:
+                          module_name = initializer.split("/")[0]
+                          package_root = destination
+                          extract_root = destination
+
+                      for member in members:
+                          path = Path(member.filename)
+
+                          if (
+                              path.is_absolute()
+                              or ".." in path.parts
+                              or "\\" in member.filename
+                          ):
+                              raise RuntimeError(
+                                  f"Unsafe package path: {member.filename}"
+                              )
+
+                          output = extract_root / path
+                          output.parent.mkdir(parents=True, exist_ok=True)
+                          output.write_bytes(package.read(member))
+
+                  sys.path.insert(0, str(package_root))
+                  importlib.invalidate_caches()
+
+                  if module_name in sys.modules:
+                      raise RuntimeError(
+                          f"Module name collision: {module_name}"
+                      )
+
+                  module = importlib.import_module(module_name)
+
+                  print(f"PASS: Imported {module_name}")
+
+                  if not callable(getattr(module, "register", None)):
+                      raise RuntimeError("Missing register() function")
+
+                  if not callable(getattr(module, "unregister", None)):
+                      raise RuntimeError("Missing unregister() function")
+
+                  module.register()
+                  registered = True
+
+                  print(f"PASS: Registered {module_name}")
+
+                  module.unregister()
+                  registered = False
+
+                  print(f"PASS: Unregistered {module_name}")
+
+                  result["status"] = "passed"
+
+              except Exception as exc:
+                  traceback.print_exc()
+
+                  result["status"] = "failed"
+                  result["error"] = str(exc)
+
+                  failures.append(str(archive))
+
+              finally:
+                  if registered and module is not None:
+                      try:
+                          module.unregister()
+                      except Exception:
+                          traceback.print_exc()
+
+                  if package_root is not None:
+                      if str(package_root) in sys.path:
+                          sys.path.remove(str(package_root))
+
+                  if module_name and module is not None:
+                      for name in list(sys.modules):
+                          if name == module_name or name.startswith(module_name + "."):
+                              sys.modules.pop(name, None)
+
+              results.append(result)
+
+          report = temp / "blender-runtime-report.json"
+
+          report.write_text(
+              json.dumps(results, indent=2),
+              encoding="utf-8"
+          )
+
+          print(f"\nPackages tested: {len(archives)}")
+          print(f"Runtime failures: {len(failures)}")
+
+          if not archives:
+              raise RuntimeError("No addon packages found")
+
+          if failures:
+              raise RuntimeError("Blender runtime compatibility test failed")
+          PY
+
+      - name: Execute Blender runtime tests
+        run: blender --background --factory-startup --disable-autoexec --python-exit-code 1 --python "$RUNNER_TEMP/blender-runtime-test.py"
+
+      - name: Upload runtime compatibility report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-runtime-${{ matrix.blender-version }}
+          path: ${{ runner.temp }}/blender-runtime-report.json
+          retention-days: 14
+          if-no-files-found: warn
+
