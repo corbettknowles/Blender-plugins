@@ -1,0 +1,136 @@
+
+name: C++ Static Analysis
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cppcheck-analysis:
+    name: Cppcheck Static Analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout SHA-256 repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git --version
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git -c "http.extraHeader=AUTHORIZATION: basic $AUTH" fetch --depth=1 origin "$COMMIT_SHA"
+          git checkout --detach FETCH_HEAD
+          git rev-parse --show-object-format
+          git rev-parse HEAD
+
+      - name: Install Cppcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cppcheck
+          cppcheck --version
+
+      - name: Collect C and C++ source files
+        id: collect
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path, PurePosixPath
+          from zipfile import ZipFile
+          import shutil
+          import os
+
+          extensions = {
+              ".c", ".cc", ".cpp", ".cxx",
+              ".h", ".hh", ".hpp", ".hxx",
+              ".ipp", ".inl", ".tpp"
+          }
+
+          root = Path(".")
+          target = Path(os.environ["RUNNER_TEMP"]) / "cpp-source"
+          target.mkdir(parents=True, exist_ok=True)
+
+          count = 0
+
+          for path in sorted(root.rglob("*")):
+              if ".git" in path.parts or path.is_symlink():
+                  continue
+
+              if not path.is_file():
+                  continue
+
+              if path.suffix.lower() not in extensions:
+                  continue
+
+              destination = target / "repository" / path
+              destination.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(path, destination)
+
+              print(f"Collected: {path}")
+              count += 1
+
+          for index, archive in enumerate(sorted(root.rglob("*.zip"))):
+              if ".git" in archive.parts or archive.is_symlink():
+                  continue
+
+              with ZipFile(archive) as package:
+                  for member in package.infolist():
+                      if member.is_dir():
+                          continue
+
+                      path = PurePosixPath(member.filename)
+
+                      if path.suffix.lower() not in extensions:
+                          continue
+
+                      if path.is_absolute() or ".." in path.parts:
+                          raise SystemExit(f"Unsafe archive path: {path}")
+
+                      destination = target / "archives" / str(index) / Path(*path.parts)
+                      destination.parent.mkdir(parents=True, exist_ok=True)
+                      destination.write_bytes(package.read(member))
+
+                      print(f"Collected: {archive}:{member.filename}")
+                      count += 1
+
+          print(f"Total C and C++ files collected: {count}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"count={count}\n")
+          PY
+
+      - name: Generate comprehensive Cppcheck report
+        if: steps.collect.outputs.count != '0'
+        run: cppcheck --enable=all --inconclusive --suppress=missingIncludeSystem --xml --xml-version=2 "$RUNNER_TEMP/cpp-source" 2> "$RUNNER_TEMP/cppcheck-report.xml"
+
+      - name: Enforce critical C and C++ checks
+        if: steps.collect.outputs.count != '0'
+        run: cppcheck --suppress=missingIncludeSystem --error-exitcode=1 "$RUNNER_TEMP/cpp-source"
+
+      - name: Report absence of C and C++ source
+        if: steps.collect.outputs.count == '0'
+        run: echo "::notice::No C or C++ source files found. Static analysis skipped."
+
+      - name: Upload Cppcheck report
+        if: always() && steps.collect.outputs.count != '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cppcheck-analysis-report
+          path: ${{ runner.temp }}/cppcheck-report.xml
+          retention-days: 14
+          if-no-files-found: warn
+
