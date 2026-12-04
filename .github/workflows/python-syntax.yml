@@ -2,6 +2,10 @@
 name: Python Syntax Check
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -12,25 +16,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checkout-diagnostic:
+  python-syntax:
+    name: Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
 
     steps:
-      - name: Initialize SHA-256 repository
+      - name: Checkout SHA-256 repository
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
-          git --version
+          set -euo pipefail
 
+          git --version
           git init --object-format=sha256 .
 
           git remote add origin \
             "https://github.com/${REPOSITORY}.git"
-
-          git rev-parse --show-object-format
 
           AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$AUTH"
@@ -40,10 +49,84 @@ jobs:
 
           git checkout --detach FETCH_HEAD
 
-      - name: Verify repository
-        run: |
           git rev-parse --show-object-format
           git rev-parse HEAD
-          git status
-          ls -la
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Verify Python version
+        run: python --version
+
+      - name: Validate Python source files
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          count = 0
+          failures = []
+
+          for path in sorted(Path(".").rglob("*.py")):
+              if ".git" in path.parts:
+                  continue
+
+              try:
+                  compile(path.read_bytes(), str(path), "exec")
+                  print(f"PASS: {path}")
+                  count += 1
+              except Exception as exc:
+                  failures.append(f"{path}: {exc}")
+
+          print(f"\nValidated {count} Python source files.")
+
+          if failures:
+              for failure in failures:
+                  print(f"FAIL: {failure}")
+              raise SystemExit(1)
+          PY
+
+      - name: Validate Python files inside ZIP packages
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          count = 0
+          failures = []
+
+          for archive in sorted(Path(".").rglob("*.zip")):
+              if ".git" in archive.parts:
+                  continue
+
+              print(f"Checking archive: {archive}")
+
+              try:
+                  with ZipFile(archive) as package:
+                      for member in package.infolist():
+                          if member.is_dir():
+                              continue
+                          if not member.filename.endswith(".py"):
+                              continue
+
+                          name = f"{archive}:{member.filename}"
+
+                          try:
+                              compile(package.read(member), name, "exec")
+                              print(f"PASS: {name}")
+                              count += 1
+                          except Exception as exc:
+                              failures.append(f"{name}: {exc}")
+
+              except Exception as exc:
+                  failures.append(f"{archive}: {exc}")
+
+          print(f"\nValidated {count} archived Python files.")
+
+          if failures:
+              for failure in failures:
+                  print(f"FAIL: {failure}")
+              raise SystemExit(1)
+          PY
 
