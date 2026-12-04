@@ -1,0 +1,143 @@
+
+name: Dependency Vulnerability Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-audit:
+    name: Python Dependency Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout SHA-256 repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git --version
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git -c "http.extraHeader=AUTHORIZATION: basic $AUTH" fetch --depth=1 origin "$COMMIT_SHA"
+          git checkout --detach FETCH_HEAD
+          git rev-parse --show-object-format
+          git rev-parse HEAD
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install pip-audit
+        run: python -m pip install pip-audit
+
+      - name: Verify pip-audit installation
+        run: pip-audit --version
+
+      - name: Collect dependency manifests
+        id: collect
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import os
+
+          root = Path(".")
+          target = Path(os.environ["RUNNER_TEMP"]) / "dependency-manifests"
+          target.mkdir(parents=True, exist_ok=True)
+
+          count = 0
+
+          def is_manifest(name):
+              name = Path(name).name.lower()
+              return name.startswith("requirements") and name.endswith(".txt")
+
+          def collect(data, source):
+              global count
+
+              count += 1
+              destination = target / f"requirements-{count}.txt"
+              destination.write_bytes(data)
+
+              print(f"Collected: {source}")
+              print(f"Manifest: {destination.name}")
+
+          for path in sorted(root.rglob("*.txt")):
+              if ".git" in path.parts or path.is_symlink():
+                  continue
+
+              if path.is_file() and is_manifest(path.name):
+                  collect(path.read_bytes(), str(path))
+
+          for archive in sorted(root.rglob("*.zip")):
+              if ".git" in archive.parts or archive.is_symlink():
+                  continue
+
+              with ZipFile(archive) as package:
+                  for member in package.infolist():
+                      if member.is_dir():
+                          continue
+
+                      if is_manifest(member.filename):
+                          collect(package.read(member), f"{archive}:{member.filename}")
+
+          print(f"Total dependency manifests collected: {count}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"count={count}\n")
+          PY
+
+      - name: Audit Python dependencies
+        if: steps.collect.outputs.count != '0'
+        run: |
+          set -euo pipefail
+
+          REPORT_DIR="$RUNNER_TEMP/dependency-reports"
+          mkdir -p "$REPORT_DIR"
+
+          STATUS=0
+
+          for manifest in "$RUNNER_TEMP"/dependency-manifests/*.txt; do
+            NAME=$(basename "$manifest" .txt)
+
+            echo "Auditing $NAME"
+
+            if pip-audit --requirement "$manifest" --no-deps --disable-pip --format json --output "$REPORT_DIR/$NAME.json"; then
+              echo "PASS: $NAME"
+            else
+              echo "::error::Dependency audit failed for $NAME"
+              STATUS=1
+            fi
+          done
+
+          exit "$STATUS"
+
+      - name: Report absence of dependency manifests
+        if: steps.collect.outputs.count == '0'
+        run: echo "::notice::No requirements manifests found. Dependency audit skipped."
+
+      - name: Upload dependency audit reports
+        if: always() && steps.collect.outputs.count != '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-vulnerability-reports
+          path: ${{ runner.temp }}/dependency-reports/
+          retention-days: 14
+          if-no-files-found: warn
+
