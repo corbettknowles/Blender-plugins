@@ -57,30 +57,35 @@ from bpy.props import (
 # ============================================================
 #
 # Reload existing modules when Blender reloads the add-on.
+# Explicit module bindings support static code analysis.
 # SolidWorks is restricted to Microsoft Windows.
 #
 # ============================================================
 
-for _name in (
-    'STEP',
-    'solidworks',
-    'free_cad',
-    'brice_cad',
-    'open_shape'
-):
+def _load_cad_module(name):
 
-    if _name == 'solidworks' and sys.platform != 'win32':
-        continue
+    existing = globals().get(name)
 
-    if _name in globals():
-        globals()[_name] = importlib.reload(
-            globals()[_name]
-        )
-    else:
-        globals()[_name] = importlib.import_module(
-            '.' + _name,
-            __package__
-        )
+    if existing is not None:
+        return importlib.reload(existing)
+
+    return importlib.import_module(
+        '.' + name,
+        __package__
+    )
+
+
+STEP = _load_cad_module('STEP')
+
+solidworks = (
+    _load_cad_module('solidworks')
+    if sys.platform == 'win32'
+    else None
+)
+
+free_cad = _load_cad_module('free_cad')
+brice_cad = _load_cad_module('brice_cad')
+open_shape = _load_cad_module('open_shape')
 
 
 # ============================================================
