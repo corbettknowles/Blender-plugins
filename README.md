@@ -122,7 +122,8 @@ For cross-plugin testing, import the original AC3D cockpit into a clean Blender 
 ## Reporting issues
 
 Please use GitHub Issues to report reproducible problems or request features. Include the add-on version, Blender version, operating system, OCP version (for CAD Bridge), source file format, reproduction steps, error messages and relevant screenshots. Share source models only if you have permission to redistribute them.
-
+## SECURITY
+NOTE PLEASE READ SECURITY.md
 ## Project status and licensing
 
 CAD Bridge v0.1.3 is an early development release. Review converted geometry before relying on it for engineering or manufacturing. The project is intended for open-source distribution; consult the applicable license files once published. Third-party dependencies and test assets retain their respective licenses.
