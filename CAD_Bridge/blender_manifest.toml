@@ -1,0 +1,58 @@
+# ============================================================
+# CAD Bridge (STEP)
+# File: blender_manifest.toml
+# Author: Corbett Knowles
+# Version: 0.2.0
+# Copyright (C) 2026 Corbett Knowles
+#
+# Blender extension configuration and dependency management.
+# ============================================================
+
+schema_version = "1.0.0"
+
+id = "cad_bridge"
+version = "0.2.0"
+name = "CAD Bridge (STEP)"
+tagline = "CAD interoperability and SolidWorks integration"
+maintainer = "Corbett Knowles"
+type = "add-on"
+
+website = "https://github.com/corbettknowles/Blender-plugins"
+
+tags = ["Import-Export"]
+
+blender_version_min = "5.3.0"
+
+license = ["SPDX:AGPL-3.0-only"]
+
+platforms = ["windows-x64"]
+
+# Required Python dependencies
+
+wheels = [
+    "./wheels/cadquery_ocp-8.0.1.1.0-cp313-cp313-win_amd64.whl",
+    "./wheels/pywin32-312-cp313-cp313-win_amd64.whl",
+    "./wheels/cadquery_ocp-8.0.1.1.0-cp313-cp313-win_amd64.whl",
+    "./wheels/cadquery_ocp_proxy-8.0.1.1.0-py3-none-any.whl",
+    "./wheels/contourpy-1.4.0-cp313-cp313-win_amd64.whl",
+    "./wheels/cycler-0.12.1-py3-none-any.whl",
+    "./wheels/fonttools-4.69.1-cp313-cp313-win_amd64.whl",
+    "./wheels/kiwisolver-1.5.1-cp313-cp313-win_amd64.whl",
+    "./wheels/matplotlib-3.11.2-cp313-cp313-win_amd64.whl",
+    "./wheels/numpy-2.5.5-cp313-cp313-win_amd64.whl",
+    "./wheels/packaging-26.4-py3-none-any.whl",
+    "./wheels/pillow-13.0.0-cp313-cp313-win_amd64.whl",
+    "./wheels/pyparsing-3.3.3-py3-none-any.whl",
+    "./wheels/python_dateutil-4.0.0-py3-none-any.whl",
+    "./wheels/pywin32-312-cp313-cp313-win_amd64.whl",
+    "./wheels/tzdata-2026.6-py2.py3-none-any.whl",
+    "./wheels/vtk-9.6.2-cp313-cp313-win_amd64.whl",
+]
+
+# ============================================================
+# EXTENSION PERMISSIONS
+# ============================================================
+
+[permissions]
+files = "Import and export CAD geometry"
+network = "Install OCP dependencies and upload geometry to Onshape"
