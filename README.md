@@ -13,6 +13,11 @@ Open-source Blender plugins for CAD interoperability and 3D file format conversi
 
 CAD Bridge connects Blender's polygonal modeling environment with traditional CAD applications. It converts suitable closed meshes into faceted boundary representation (B-rep) solid geometry for STEP export and tessellates imported STEP geometry into Blender meshes.
 
+## Technical and Platform Limitations
+
+See [LIMITATIONS.md](LIMITATIONS.md) for architectural
+restrictions, platform compatibility, and unsupported functionality.
+
 ### Tested environment
 
 - Blender 5.3
