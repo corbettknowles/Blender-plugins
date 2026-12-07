@@ -29,3 +29,6 @@ Repeated submissions of incomplete or insufficiently tested code that unnecessar
 Reasonable corrections resulting from legitimate testing failures or maintainer feedback are permitted. However, contributors are expected to resolve identified issues locally before resubmitting changes for automated validation.
 
 The project maintainer reserves the right to restrict automated workflow execution to protect repository resources and control operational costs.
+#SECURITY
+NOTE FOR CONTRIBUTIONS READ SECURITY.md
+All contributors must read SECURITY.md and follow its code security requirements the file lays out the repository security policy for handling API credential implementations and is non negotiable any pull requests violating those requirements will not be approved.
